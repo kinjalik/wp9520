@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "wp9520"
+version = "0.1.0"
+description = "Bluetooth LE client for the VSON WP9520 thermal printer"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["bleak>=0.22", "Pillow>=10"]
+keywords = ["wp9520", "vson", "bluetooth", "thermal-printer"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Topic :: Printing",
+]
+
+[project.urls]
+Repository = "https://github.com/kinjalik/wp9520"
+Issues = "https://github.com/kinjalik/wp9520/issues"
+
+[project.scripts]
+wp9520 = "wp9520.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

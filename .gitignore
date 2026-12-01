@@ -1,0 +1,14 @@
+/.analysis/
+/build/
+/dist/
+/.venv/
+*.egg-info/
+__pycache__/
+*.py[cod]
+*.apk
+*.xapk
+*.apks
+*.zip
+*.log
+.env
+.env.*
