@@ -49,6 +49,6 @@ The PyPI Trusted Publisher for `wp9520` uses the GitHub owner `kinjalik`, reposi
 GitHub Actions builds and checks the wheel and source distribution on pushes to `main` and on pull requests. To publish a release, update the version in `pyproject.toml`, commit it, and push the matching tag. For example:
 
 ```sh
-git tag v0.1.1
-git push origin v0.1.1
+git tag v0.1.2
+git push origin v0.1.2
 ```

@@ -2,4 +2,5 @@ prune .analysis
 prune .github
 prune build
 prune dist
+prune tools
 global-exclude *.apk *.xapk *.apks *.zip *.py[cod]

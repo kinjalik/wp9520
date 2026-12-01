@@ -38,6 +38,10 @@ class Status:
     def idle(self) -> bool:
         return self.state == 0
 
+    @property
+    def overheated(self) -> bool:
+        return self.flags[1] == 1
+
 
 async def discover(timeout: float = 6) -> list[BLEDevice]:
     devices = await BleakScanner.discover(timeout=timeout, return_adv=True)
@@ -108,9 +112,11 @@ class Printer:
     async def _send(self, packet: bytes) -> None:
         if self._tx is None or not self._client.is_connected:
             raise PrinterError("Connect with 'async with Printer(...)' first")
-        await self._client.write_gatt_char(self._tx, packet, response=False)
+        # A GATT response gives raster writes backpressure across BLE backends.
+        response = packet[0] == 3 and "write" in self._tx.properties
+        await self._client.write_gatt_char(self._tx, packet, response=response)
 
-    async def _receive(self, *opcodes: int) -> bytes:
+    async def _receive(self, *opcodes: int, timeout: float | None = None) -> bytes:
         async def matching_packet() -> bytes:
             while True:
                 packet = await self._packets.get()
@@ -118,7 +124,7 @@ class Printer:
                     return packet
 
         try:
-            return await asyncio.wait_for(matching_packet(), self._timeout)
+            return await asyncio.wait_for(matching_packet(), self._timeout if timeout is None else timeout)
         except asyncio.TimeoutError as exc:
             expected = ", ".join(f"{opcode:02X}" for opcode in opcodes)
             raise PrinterError(f"No printer reply ({expected})") from exc
@@ -182,26 +188,48 @@ class Printer:
             await self._send(struct.pack("<BHHBBB", 2, height, 0, 0, 1, density))
             await self._send_rows(raster, height)
             await asyncio.sleep(1.8)
-            for _ in range(12):
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + 9
+            cooling_deadline = None
+            while loop.time() < deadline:
                 status = await self._status()
-                if any(status.flags):
+                if any(status.flags[:1] + status.flags[2:]):
                     raise PrinterError(f"Printer reported an error: {status}")
-                if status.idle:
+                if status.overheated:
+                    if cooling_deadline is None:
+                        cooling_deadline = loop.time() + 90
+                    deadline = cooling_deadline
+                elif status.idle:
                     return
                 await asyncio.sleep(0.75)
+            if status.overheated:
+                raise PrinterError("Printer did not cool down")
             raise PrinterError("Printer did not return to idle")
 
     async def _send_rows(self, raster: bytes, height: int) -> None:
         row = 0
         paused = True
+        cooling_deadline = None
         furthest_row = 0
         retries = 0
         last_reply = b""
         opcodes = (0xA5, 0xA4, 0xA7, 0xA8, 0xD1, 0xD2)
-        while row < height:
-            if paused or not self._packets.empty():
+        while True:
+            if paused or cooling_deadline is not None or row == height or not self._packets.empty():
                 try:
-                    packet = await self._receive(*opcodes) if paused else self._packets.get_nowait()
+                    if cooling_deadline is not None:
+                        remaining = cooling_deadline - asyncio.get_running_loop().time()
+                        if remaining <= 0:
+                            raise PrinterError("Printer did not cool down")
+                        packet = await self._receive(*opcodes, timeout=remaining)
+                    elif row == height:
+                        packet = await asyncio.wait_for(self._packets.get(), 0.5)
+                    elif paused:
+                        packet = await self._receive(*opcodes)
+                    else:
+                        packet = self._packets.get_nowait()
+                except asyncio.TimeoutError:
+                    return
                 except PrinterError as exc:
                     raise PrinterError(
                         f"{exc} at raster row {row}; last reply: {last_reply.hex(' ')}"
@@ -220,6 +248,13 @@ class Printer:
                     paused = True
                 elif packet[0] == 0xA8:
                     paused = False
+                elif packet[0] == 0xD2 and len(packet) >= 2 and packet[1] in (0, 1):
+                    if packet[1] == 1:
+                        if cooling_deadline is None:
+                            cooling_deadline = asyncio.get_running_loop().time() + 90
+                    else:
+                        cooling_deadline = None
+                        paused = False
                 else:
                     raise PrinterError(f"Unexpected print reply: {packet.hex(' ')}")
                 if row > furthest_row:
@@ -228,11 +263,15 @@ class Printer:
                     retries += 1
                     if retries > 3:
                         raise PrinterError(f"Repeated retransmission at raster row {row}")
-            if not paused:
+            if row < height and not paused and cooling_deadline is None and self._packets.empty():
+                if row % 500 == 0:
+                    # Match iLabel's initial and periodic BLE pacing.
+                    await asyncio.sleep(2)
+                    if not self._packets.empty():
+                        continue
                 offset = row * ROW_BYTES
                 await self._send(struct.pack("<BHB", 3, row, 1) + raster[offset:offset + ROW_BYTES])
                 row += 1
                 if row > furthest_row:
                     furthest_row = row
                     retries = 0
-                await asyncio.sleep(0.04)

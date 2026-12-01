@@ -29,6 +29,7 @@ jobs:
           python -m pip install dist/*.whl
           wp9520 --help
           python -c "from wp9520 import Density, Printer, discover; assert Density.DARK == 39"
+          python -m unittest discover -s tests -v
       - name: Check release tag
         if: github.ref_type == 'tag'
         run: |
